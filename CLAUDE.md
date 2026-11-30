@@ -35,6 +35,8 @@ src/
   trh.py             – databáze trhu: denní snímek všech nabídek (byty, domy,
                        pozemky) v celé ČR s historií změn ceny a zmizení;
                        ODDĚLENÉ od appky (vlastní data/trh.db), viz níže
+  najmy.py           – pronájmy (byty, domy) v celé ČR, tabulky najmy* ve
+                       stejné data/trh.db; posílá se do Ocenito, viz níže
 scripts/
   mfcr_najemne.py           – stažení nájemního benchmarku z MFČR
   sreality_cenova_mapa.py   – měsíční aktualizace data/price_map.csv ze Sreality
@@ -107,3 +109,21 @@ python -m src.trh stahnout [--kategorie byt dum pozemek] [--kraje 10 11] [--max-
 python -m src.trh prehled
 python -m src.trh souhrn
 ```
+
+## Pronájmy (`src/najmy.py`, od 2026-11-30)
+Každý den (krok v `trh.yml`) stáhne ze Sreality všechny nabídky k pronájmu bytů
+a domů ve 14 krajích (~12 000 bytů, ~800 domů, pár minut) do tabulek `najmy`,
+`najmy_udalosti`, `najmy_behy` v `data/trh.db`. Stejná pravidla jako databáze
+trhu (nic se nemaže, deaktivace jen po kompletním průchodu); tabulky `nabidky`
+se nedotýká. Do Ocenito jdou změny přes `/api/sync {najmy}` (tabulka D1 `najmy`);
+Ocenito je v odhadu nájmu zatím jen UKAZUJE vedle cenové mapy MF
+(`lib/najem.js` → `najmyVOkoli`), doporučený nájem z nich nepočítá.
+Jde o nabídkové nájmy, ne sjednané. Pokoje a nesmyslný nájem za m² se do
+srovnání neberou (stejné parametry tady i v Ocenito — měnit obojí).
+```
+python -m src.najmy stahnout [--kategorie byt dum] [--kraje 10] [--max-stranek N]
+python -m src.najmy prehled
+python -m src.najmy sync        # potřebuje OCENITO_SYNC_KLIC
+python -m src.najmy presnost    # jak přesně medián okolí trefí nájem bytu
+```
+

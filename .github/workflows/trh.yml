@@ -45,13 +45,23 @@ jobs:
             gh release download "$RELEASE" -p trh.db.gz -D data --clobber
             gunzip -f data/trh.db.gz
             echo "PUVODNE=$(sqlite3 data/trh.db 'SELECT COUNT(*) FROM nabidky')" >> "$GITHUB_ENV"
+            # tabulka pronájmů přibyla 2026-11-30; ve starší databázi ještě není
+            echo "PUVODNE_NAJMY=$(sqlite3 data/trh.db 'SELECT COUNT(*) FROM najmy' 2>/dev/null || echo 0)" >> "$GITHUB_ENV"
           else
             echo "Release $RELEASE zatím nemá databázi — první běh, začínám prázdnou."
             echo "PUVODNE=0" >> "$GITHUB_ENV"
+            echo "PUVODNE_NAJMY=0" >> "$GITHUB_ENV"
           fi
 
       - name: Stažení nabídek ze Sreality
         run: python -m src.trh stahnout 2>&1 | tee trh_log.txt
+
+      - name: Stažení pronájmů ze Sreality (byty, domy)
+        # Vlastní tabulky najmy v trh.db (src/najmy.py), prodejních nabídek se
+        # nedotýká. Když selže, prodeje se zpracují a nahrají normálně.
+        run: python -m src.najmy stahnout 2>&1 | tee najmy_log.txt
+        continue-on-error: true
+        timeout-minutes: 30
 
       - name: Detaily nabídek (stav, typ stavby, energetická třída)
         # Každá nabídka jednou, nejvýš 2 000 za běh. Když selže, nevadí,
@@ -61,7 +71,9 @@ jobs:
         timeout-minutes: 60
 
       - name: Stav databáze
-        run: python -m src.trh prehled
+        run: |
+          python -m src.trh prehled
+          python -m src.najmy prehled
 
       - name: Synchronizace do Ocenito (Cloudflare D1)
         # Posílá jen změny; když selže, databáze se nahraje stejně a zbytek
@@ -76,6 +88,19 @@ jobs:
         continue-on-error: true
         env:
           OCENITO_SYNC_KLIC: ${{ secrets.OCENITO_SYNC_KLIC }}
+
+      - name: Synchronizace pronájmů do Ocenito
+        id: sync_najmu
+        run: python -m src.najmy sync || { echo "První pokus selhal, zkouším znovu za minutu."; sleep 60; python -m src.najmy sync; }
+        continue-on-error: true
+        env:
+          OCENITO_SYNC_KLIC: ${{ secrets.OCENITO_SYNC_KLIC }}
+          OCENITO_SYNC_URL: https://ocenito.cz/api/sync
+
+      - name: Přesnost nájmů z okolí
+        # Medián nájmů v okolí vs. nájem bytu, který mezi srovnáními není.
+        run: python -m src.najmy presnost
+        continue-on-error: true
 
       - name: Měření přesnosti ocenění
         # Ocenito ocení náhodné nabídky, jako by je nevidělo, a porovná s cenou.
@@ -104,6 +129,12 @@ jobs:
             echo "Databáze se zmenšila — nenahrávám."
             exit 1
           fi
+          NAJMY=$(sqlite3 data/trh.db 'SELECT COUNT(*) FROM najmy' 2>/dev/null || echo 0)
+          echo "Pronájmů v historii: předtím $PUVODNE_NAJMY, teď $NAJMY"
+          if [ "$NAJMY" -lt "$PUVODNE_NAJMY" ]; then
+            echo "Tabulka pronájmů se zmenšila — nenahrávám."
+            exit 1
+          fi
 
       - name: Nahrání databáze do releasu
         run: |
@@ -117,6 +148,7 @@ jobs:
           fi
           gzip -kf data/trh.db
           gh release upload "$RELEASE" data/trh.db.gz trh_log.txt --clobber
+          [ -f najmy_log.txt ] && gh release upload "$RELEASE" najmy_log.txt --clobber || true
 
       - name: Denní souhrn do gitu
         run: |
@@ -142,7 +174,7 @@ jobs:
       - name: Synchronizace selhala
         # Až úplně na konci, aby se databáze i souhrn uložily. Web Ocenito má
         # v takovém případě včerejší nabídky; GitHub pošle upozornění e-mailem.
-        if: steps.sync.outcome == 'failure'
+        if: steps.sync.outcome == 'failure' || steps.sync_najmu.outcome == 'failure'
         run: |
-          echo "Synchronizace nabídek do Ocenita dnes selhala (viz krok výše). Zítřejší běh pošle i dnešní změny." >&2
+          echo "Synchronizace nabídek nebo pronájmů do Ocenita dnes selhala (viz kroky výše). Zítřejší běh pošle i dnešní změny." >&2
           exit 1
